@@ -1,26 +1,34 @@
 # Configuring GCSharp AI Providers
 
-GC Sharp uses **Gemini first** and **OpenRouter as a bounded fallback** for
-runtime AI generation, including tutor answers, worked solutions, question
-generation, and video scripts. A self-hosted GCSharp model configured through
-`GC_MODEL_*` is optional and is not required for app video generation. AI-backed
-tutor responses use Google Custom Search when configured and include citations
-from the evidence actually retrieved. DuckDuckGo remains a keyless search
-fallback.
+GC Sharp uses **Groq first** and **OpenRouter as a bounded fallback** for
+runtime text generation, including tutor answers, worked solutions, question
+generation, knowledge growth, and video scripts. A self-hosted GCSharp model
+configured through `GC_MODEL_*` is optional and is not required for app video
+generation. Gemini remains available for the separate audio and image features.
+AI-backed tutor responses use Google Custom Search when configured and include
+citations from the evidence actually retrieved. DuckDuckGo remains a keyless
+search fallback.
 
 ## 1. Configure external generation and search
 
-Set at least one generation provider in the backend service environment:
+Set at least one text-generation provider in the backend service environment:
 
 ```text
-GEMINI_API_KEY=<your Gemini API key>
-GEMINI_MODEL=gemini-2.5-flash
+GROQ_API_KEY=<your Groq API key>
+GROQ_MODEL=llama-3.3-70b-versatile
 OPENROUTER_API_KEY=<your OpenRouter API key>
 OPENROUTER_MODEL=<your preferred OpenRouter model id>
 OPENROUTER_MODEL_FALLBACKS=<optional,comma-separated model ids>
 ```
 
-Gemini is tried first, then at most three configured OpenRouter model IDs.
+Groq is tried first. If it is unavailable or fails, GC Sharp tries at most
+three configured OpenRouter model IDs. Add both keys to the backend service
+environment (for Render, open the service's **Environment** settings) to enable
+the primary and backup providers. Keep keys out of source control.
+
+Gemini settings are only needed for Gemini-specific speech and image features;
+they do not affect the Groq/OpenRouter text-generation order.
+
 Provide Google Programmable Search credentials to prefer Google evidence:
 
 ```text
@@ -38,7 +46,7 @@ provider's secret environment settings; do not commit them to `.env.example`.
 The adapter (`backend/gc_model.py`) supports OpenAI-compatible inference
 servers and local GGUF weights, plus an optional workflow for downloading GGUF
 weights. Configure these settings only when using the standalone self-hosted
-model adapter; video endpoints use the Gemini/OpenRouter providers above.
+model adapter; video endpoints use the Groq/OpenRouter providers above.
 
 ### Option A — OpenAI-compatible server (`GC_MODEL_URL`) — recommended
 
@@ -128,11 +136,13 @@ model. `GC_MODEL_PATH`, when set, takes precedence over the download settings.
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
-| `GEMINI_API_KEY` | Gemini API key (preferred generation provider) | unset |
-| `GEMINI_MODEL` | Gemini model id | `gemini-2.5-flash` |
-| `OPENROUTER_API_KEY` | OpenRouter API key (fallback provider) | unset |
+| `GROQ_API_KEY` | Groq API key (primary text-generation provider) | unset |
+| `GROQ_MODEL` | Groq model id | `llama-3.3-70b-versatile` |
+| `OPENROUTER_API_KEY` | OpenRouter API key (backup provider) | unset |
 | `OPENROUTER_MODEL` | Preferred OpenRouter model id | unset |
 | `OPENROUTER_MODEL_FALLBACKS` | Comma-separated fallback model ids | unset |
+| `GEMINI_API_KEY` | Gemini API key for speech/image features | unset |
+| `GEMINI_MODEL` | Gemini model id for speech/image features | `gemini-2.5-flash` |
 | `GOOGLE_SEARCH_API_KEY` | Google Custom Search API key | unset |
 | `GOOGLE_SEARCH_CX` | Google Programmable Search Engine id | unset |
 | `GC_MODEL_URL` | OpenAI-compatible base URL | unset |
@@ -163,14 +173,15 @@ curl https://<backend-host>/api/ai/model/status?probe=1  # small live generation
 
 The response reports which providers and search service are configured. The
 probe identifies the external provider that answered. `video_available` follows
-the same provider availability because video scripts use Gemini/OpenRouter.
+the same Groq/OpenRouter availability because video scripts use that shared
+text-generation path.
 Video endpoints return HTTP 503 if neither provider can generate a response.
 
 ## 5. Background jobs
 
 | Job | Schedule | Purpose |
 | --- | --- | --- |
-| Knowledge growth | every `KG_INTERVAL_HOURS` | mines student questions / syllabus topics, searches trustworthy sources (`google_search`, `score_source`), asks Gemini/OpenRouter for an explanation grounded in vetted evidence, and stores it in `ai_knowledge` with full provenance (subject, topic, level, source URL/title, retrieved_at, evidence, verification_status, quality_score, content_version, dedupe_hash). New knowledge is retrievable **immediately** — no retraining. |
+| Knowledge growth | every `KG_INTERVAL_HOURS` | mines student questions / syllabus topics, searches trustworthy sources (`google_search`, `score_source`), asks Groq/OpenRouter for an explanation grounded in vetted evidence, and stores it in `ai_knowledge` with full provenance (subject, topic, level, source URL/title, retrieved_at, evidence, verification_status, quality_score, content_version, dedupe_hash). New knowledge is retrievable **immediately** — no retraining. |
 | Daily reminders | hourly | existing streak/study reminders |
 
 Manual triggers (teachers/admins):
@@ -186,7 +197,7 @@ GET  /api/ai/training/status         # honest capability report
 
 * **Knowledge ingestion** (Phase 3) writes verified content to MongoDB; the
   retriever picks it up instantly. This is how GC AI gets smarter daily.
-* **Evaluation** uses the configured Gemini/OpenRouter production providers.
+* **Evaluation** uses the configured Groq/OpenRouter production providers.
 * **Weight training** (Phase 4) remains a *separate, manual* pipeline. With the
   default `TR_BACKEND=prepare_only`, it prepares a curated dataset (verified
   knowledge + reviewed teacher feedback only — never unreviewed student posts
@@ -201,7 +212,7 @@ GET  /api/ai/training/status         # honest capability report
 student request ──► FastAPI (server_sqlite_full_corrected.py)
                       │  /api/ai/*, /api/feed/*, /api/papers/*
                       ▼
-               Gemini ──► OpenRouter fallback
+                 Groq ──► OpenRouter fallback
                       │
              Google Custom Search (or DuckDuckGo fallback)
                       │ source-grounded answers + citations

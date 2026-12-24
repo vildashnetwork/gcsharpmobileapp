@@ -176,10 +176,10 @@ async def evaluate_model(db, sample: int = TR_EVAL_SAMPLE) -> Dict[str, Any]:
         return {"scored": 0, "avg_overlap": None,
                 "note": "No verified knowledge entries to evaluate against."}
     provider_status = gc_ai.provider_status()
-    if not (provider_status["gemini_configured"]
+    if not (provider_status["groq_configured"]
             or provider_status["openrouter_configured"]):
         return {"scored": 0, "avg_overlap": None,
-                "note": "Gemini/OpenRouter not configured; cannot evaluate."}
+                "note": "Groq/OpenRouter not configured; cannot evaluate."}
 
     overlaps: List[float] = []
     failures = 0

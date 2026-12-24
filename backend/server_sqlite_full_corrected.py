@@ -600,19 +600,16 @@ class SimpleLLM:
     async def send_message(self, message: str, max_tokens: Optional[int] = None,
                            timeout: Optional[float] = None,
                            num_models: int = 3) -> str:
-        if not self.api_key:
-            return "AI service not configured. Please set OPENROUTER_API_KEY in .env"
-        models_to_try = (self.models or [])[:max(1, num_models)]
-        if not models_to_try:
-            return "AI model list is empty."
-        use_tokens = max_tokens or self.default_max_tokens
-        use_timeout = timeout or self.default_timeout
-        async with httpx.AsyncClient(timeout=use_timeout) as hc:
-            for model in models_to_try:
-                result = await self._call_model(hc, model, message, use_tokens)
-                if result is not None:
-                    return result
-        return "I'm having trouble reaching the AI service. Please try again."
+        try:
+            answer, _provider = await gc_ai.generate_text(
+                message,
+                system=self.system_message,
+                max_tokens=max_tokens or self.default_max_tokens,
+                timeout=timeout or self.default_timeout,
+            )
+            return answer
+        except gc_ai.AIProvidersUnavailableError:
+            return "I'm having trouble reaching the AI service. Please try again."
 
 # ============================================================
 # Brevo Email Helper
@@ -1138,8 +1135,7 @@ def make_jwt(user_id: str) -> str:
     return pyjwt.encode(payload, JWT_SECRET, algorithm="HS256")
 
 def _new_chat(session_id: str, system: str) -> SimpleLLM:
-    api_key = os.environ.get("OPENROUTER_API_KEY", "")
-    chat = SimpleLLM(api_key=api_key)
+    chat = SimpleLLM()
     chat.system_message = system
     chat.session_id = session_id
     return chat
@@ -3197,7 +3193,7 @@ async def teacher_overview(user: dict = Depends(get_current_user)):
 
 @api_router.post("/ai/chat/emergent")
 async def ai_chat_emergent(inp: ChatRequest, user: dict = Depends(get_current_user)):
-    """Legacy route name and storage contract, served by Gemini/OpenRouter."""
+    """Legacy route name and storage contract, served by Groq/OpenRouter."""
     await _consume_ai_token(user["user_id"])
     history = await db.chat_messages.find(
         {"user_id": user["user_id"], "session_id": inp.session_id},
@@ -3390,7 +3386,7 @@ async def ai_chat(req: ChatRequest, user: dict = Depends(get_current_user)):
         learned = False
         try:
             # GC AI brain: local solver -> knowledge base -> web research
-            # -> Gemini/OpenRouter synthesis.
+            # -> Groq/OpenRouter synthesis.
             outcome = await gc_ai.answer_question(
                 db,
                 req.message,
@@ -3453,74 +3449,46 @@ async def ai_chat(req: ChatRequest, user: dict = Depends(get_current_user)):
 @api_router.get("/ai/health")
 async def ai_health():
     api_key = os.environ.get("OPENROUTER_API_KEY", "")
+    groq_key = os.environ.get("GROQ_API_KEY", "")
     gemini_key = os.environ.get("GEMINI_API_KEY", "")
     search_key = os.environ.get("GOOGLE_SEARCH_API_KEY", "")
     kb = gc_ai.KnowledgeBase(db)
+    providers = gc_ai.provider_status()
     result = {
-        "api_key_configured": bool(api_key),
+        "api_key_configured": bool(groq_key or api_key),
+        "groq_configured": bool(groq_key),
         "gemini_configured": bool(gemini_key),
         "google_search_configured": bool(search_key and os.environ.get("GOOGLE_SEARCH_CX", "")),
         "keyless_web_search": True,  # DuckDuckGo fallback always available
         "knowledge_base": await kb.stats(),
         "providers": {
-            "google_gemini": "primary" if gemini_key else "not_configured",
+            **providers,
+            "groq": "primary" if groq_key else "not_configured",
             "openrouter": "fallback" if api_key else "not_configured",
+            "google_gemini": "audio_vision_only" if gemini_key else "not_configured",
         },
         "models_tested": [],
     }
-    if not api_key and not gemini_key:
+    if not groq_key and not api_key:
         result["diagnosis"] = ("No LLM provider configured. GC AI will answer from its "
                                "knowledge base, local math solver, and web research only. "
-                               "Set GEMINI_API_KEY or OPENROUTER_API_KEY.")
+                               "Set GROQ_API_KEY or OPENROUTER_API_KEY.")
         return result
 
-    models = _get_model_chain()
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-        "HTTP-Referer": APP_URL,
-        "X-Title": APP_NAME,
-    }
-    any_success = False
-    async with httpx.AsyncClient(timeout=15.0) as hc:
-        for model in models:
-            entry = {"model": model}
-            try:
-                resp = await hc.post(
-                    "https://openrouter.ai/api/v1/chat/completions",
-                    headers=headers,
-                    json={
-                        "model": model,
-                        "messages": [{"role": "user", "content": "Reply with just: OK"}],
-                        "max_tokens": 10,
-                    },
-                )
-                entry["status_code"] = resp.status_code
-                if resp.status_code == 200:
-                    data = resp.json()
-                    content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
-                    entry["ok"] = bool(content and content.strip())
-                    if entry["ok"]:
-                        any_success = True
-                else:
-                    entry["ok"] = False
-                    try:
-                        err = resp.json()
-                        entry["error"] = err.get("error", {}).get("message", resp.text[:200])
-                    except Exception:
-                        entry["error"] = resp.text[:200]
-            except httpx.RequestError as e:
-                entry["ok"] = False
-                entry["error"] = f"Network error: {e}"
-            result["models_tested"].append(entry)
-
-    result["diagnosis"] = "At least one model works." if any_success else "All models failed."
+    try:
+        _text, active_provider = await gc_ai.generate_text(
+            "Reply with just: OK", max_tokens=10, timeout=15.0)
+        result["models_tested"].append({"provider": active_provider, "ok": True})
+        result["diagnosis"] = "At least one model works."
+    except gc_ai.AIProvidersUnavailableError as exc:
+        result["models_tested"].append({"provider": "groq/openrouter", "ok": False})
+        result["diagnosis"] = str(exc)[:300]
     return result
 
 @api_router.post("/ai/explain")
 async def ai_explain(req: ChatRequest, user: dict = Depends(get_current_user)):
     # GCSharp tutor brain: local solver -> knowledge base -> web research
-    # -> Gemini/OpenRouter synthesis, with clickable source citations.
+    # -> Groq/OpenRouter synthesis, with clickable source citations.
     await _consume_ai_token(user["user_id"])
     outcome = await gc_ai.answer_question(
         db,
@@ -4595,7 +4563,7 @@ async def _generate_gc_video_json(prompt: str, required_key: str, *,
                                   max_tokens: int = VIDEO_MAX_TOKENS,
                                   timeout: float = VIDEO_TIMEOUT,
                                   retries: int = 2):
-    """Generate video scripts through the configured Gemini/OpenRouter providers."""
+    """Generate video scripts through Groq with OpenRouter as backup."""
     return await _generate_ai_json(
         prompt, required_key, system=system, max_tokens=max_tokens,
         timeout=timeout, retries=retries)
@@ -4603,7 +4571,7 @@ async def _generate_gc_video_json(prompt: str, required_key: str, *,
 
 def _ai_unavailable_to_http(e: Exception) -> HTTPException:
     """Return a retryable response when neither configured provider can answer."""
-    logger.error("Gemini/OpenRouter unavailable: %s", str(e)[:300])
+    logger.error("Groq/OpenRouter unavailable: %s", str(e)[:300])
     return HTTPException(
         503,
         "GC AI is temporarily unavailable. Please try again shortly.",
@@ -4851,7 +4819,7 @@ async def generate_video_from_highlight(paper_id: str, req: HighlightVideoReques
 
 
 # ============================================================
-# Text-to-video + PDF-to-video: Gemini/OpenRouter generate the lesson script
+# Text-to-video + PDF-to-video: Groq/OpenRouter generate the lesson script
 # (scenes with heading/whiteboard/narration); existing TTS, audio cache, and
 # player components consume the same scene shape as the other video routes.
 # ============================================================
@@ -4915,7 +4883,7 @@ def _rate_limit_text_video(user_id: str) -> bool:
 @api_router.post("/ai/video/from-text")
 async def text_to_video(req: TextToVideoRequest,
                         user: dict = Depends(get_current_user)):
-    """Text/topic -> structured educational lesson via Gemini/OpenRouter."""
+    """Text/topic -> structured educational lesson via Groq/OpenRouter."""
     if not _rate_limit_text_video(user["user_id"]):
         raise HTTPException(429, "Too many video generations. Try again later.")
     text = (req.text or "").strip()
@@ -6136,17 +6104,17 @@ except Exception as _feed_err:
 
 @api_router.get("/ai/model/status")
 async def gc_model_status(probe: int = 0):
-    """Report Gemini/OpenRouter availability for AI and video generation."""
+    """Report Groq/OpenRouter availability for text and video generation."""
     providers = gc_ai.provider_status()
     configured = bool(
-        providers.get("gemini_configured") or providers.get("openrouter_configured"))
+        providers.get("groq_configured") or providers.get("openrouter_configured"))
     status = {
         "configured": configured,
         "available": configured,
         "providers": providers,
         "active_provider": None,
         "unavailable_reason": None if configured else (
-            "Set GEMINI_API_KEY or OPENROUTER_API_KEY in the backend environment."),
+            "Set GROQ_API_KEY or OPENROUTER_API_KEY in the backend environment."),
     }
     if probe:
         status["available"] = False
@@ -6158,7 +6126,7 @@ async def gc_model_status(probe: int = 0):
             status["unavailable_reason"] = str(e)[:300]
     status["video_model"] = {
         "configured": configured,
-        "backend": "gemini/openrouter" if configured else None,
+        "backend": "groq/openrouter" if configured else None,
         "healthy": status["available"],
         "latency_ms": None,
     }
@@ -6167,7 +6135,7 @@ async def gc_model_status(probe: int = 0):
         status["video_unavailable_reason"] = None
     elif not configured:
         status["video_unavailable_reason"] = (
-            "Set GEMINI_API_KEY or OPENROUTER_API_KEY in the backend environment.")
+            "Set GROQ_API_KEY or OPENROUTER_API_KEY in the backend environment.")
     else:
         status["video_unavailable_reason"] = status["unavailable_reason"]
     return status
@@ -6571,7 +6539,8 @@ if __name__ == "__main__":
     
     print("Starting Unified GCSMART API Server...")
     print(f"Database: {DB_NAME}")
-    print(f"OpenRouter: {'Enabled' if OPENROUTER_API_KEY else 'Disabled'}")
+    print(f"Groq: {'Enabled' if os.environ.get('GROQ_API_KEY') else 'Disabled'}")
+    print(f"OpenRouter backup: {'Enabled' if OPENROUTER_API_KEY else 'Disabled'}")
     print(f"Emergent LLM: {'Enabled' if EMERGENT_LLM_KEY else 'Disabled'}")
     print(f"Brevo Email: {'Enabled' if BREVO_API_KEY else 'Disabled'}")
     print(f"Twilio SMS: {'Enabled' if twilio_client else 'Disabled'}")
@@ -6579,7 +6548,6 @@ if __name__ == "__main__":
     print(f"API: {APP_URL}")
     print(f"Docs: {APP_URL}/docs")
     print(f"CORS Origins: {CORS_ORIGINS}")
-    print(f"AI Model Chain: {_get_model_chain()}")
     
     uvicorn.run(
         app,

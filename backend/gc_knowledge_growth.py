@@ -8,7 +8,7 @@ An automated, bounded, restartable background pipeline that:
   2. Searches trustworthy sources using gc_ai_engine.google_search /
      _rank_result / research_context.
   3. Scores each source for quality, relevance and reliability.
-  4. Passes ONLY the vetted evidence to a configured Gemini/OpenRouter model.
+  4. Passes ONLY the vetted evidence to a configured Groq/OpenRouter model.
   5. Stores the model's final explanation in MongoDB `ai_knowledge` with full
      provenance metadata so retrieval can use it IMMEDIATELY (no retraining).
 
@@ -345,7 +345,7 @@ async def ingest_topic(db, topic_info: Dict[str, str]) -> Dict[str, Any]:
         result["reason"] = "no_quality_sources"
         return result
 
-    # Compose the final explanation with the configured Gemini/OpenRouter model.
+    # Compose the final explanation with the configured Groq/OpenRouter model.
     system = (
         "You are GC AI, the built-in teacher model of GC Sharp. Write a clear, "
         "accurate, exam-focused explanation for the topic using ONLY the supplied "

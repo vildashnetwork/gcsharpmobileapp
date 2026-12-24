@@ -470,7 +470,7 @@ class TestFeedImageQuestions:
 
         async def answer_question(_db, question, **kwargs):
             queries.append(question)
-            return {"answer": "x = 2", "citations": [], "source": "google-gemini"}
+            return {"answer": "x = 2", "citations": [], "source": "groq:test-model"}
 
         monkeypatch.setattr(gc_feed, "_download_cloudinary_image", download_image)
         monkeypatch.setattr(gc_ai, "extract_question_from_image", extract_question)
@@ -628,14 +628,14 @@ class TestCitationsAndEngine:
         }]
 
     def test_answer_question_uses_external_provider(self, monkeypatch):
-        """Tutor synthesis must use Gemini/OpenRouter rather than require GGUF."""
+        """Tutor synthesis must use Groq/OpenRouter rather than require GGUF."""
         import asyncio
         import gc_ai_engine as gc_ai
         from types import SimpleNamespace
         monkeypatch.setattr(
             gc_ai, "call_llm",
             lambda *args, **kwargs: asyncio.sleep(
-                0, result=("A sourced tutor answer.", "google-gemini")))
+                0, result=("A sourced tutor answer.", "groq:test-model")))
 
         class _AsyncFind:
             async def create_index(self, *a, **k):
@@ -654,7 +654,7 @@ class TestCitationsAndEngine:
         outcome = asyncio.run(gc_ai.answer_question(
             fake_db, "Why is the sky blue Rayleigh scattering?",
             allow_web_learning=False, use_gc_model=True))
-        assert outcome["source"] == "google-gemini"
+        assert outcome["source"] == "groq:test-model"
         assert outcome["answer"] == "A sourced tutor answer."
 
     def test_answer_question_reports_provider_unavailable(self, monkeypatch):
@@ -687,11 +687,12 @@ class TestCitationsAndEngine:
         assert outcome["answer"] == ""
         assert outcome["error"] == "Providers unavailable."
 
-    def test_gemini_precedes_bounded_openrouter_fallbacks(self, monkeypatch):
+    def test_groq_precedes_bounded_openrouter_fallbacks(self, monkeypatch):
         import asyncio
         import gc_ai_engine as gc_ai
         calls = []
-        monkeypatch.setattr(gc_ai, "GEMINI_API_KEY", "test-key")
+        monkeypatch.setattr(gc_ai, "GROQ_API_KEY", "test-key")
+        monkeypatch.setattr(gc_ai, "GROQ_MODEL", "primary-model")
         monkeypatch.setattr(gc_ai, "OPENROUTER_API_KEY", "test-key")
         monkeypatch.setattr(gc_ai, "OPENROUTER_MODEL", "preferred/model")
         monkeypatch.setattr(gc_ai, "OPENROUTER_MODEL_FALLBACKS",
@@ -699,20 +700,57 @@ class TestCitationsAndEngine:
         monkeypatch.setattr(gc_ai, "OPENROUTER_CHAIN",
                             ["fallback/three", "fallback/four"])
 
-        async def gemini(*args, **kwargs):
-            calls.append("gemini")
+        async def groq(*args, **kwargs):
+            calls.append("groq")
             return None
 
         async def openrouter(model, *args, **kwargs):
             calls.append(model)
             return "OpenRouter answer" if model == "fallback/one" else None
 
-        monkeypatch.setattr(gc_ai, "_call_gemini", gemini)
+        monkeypatch.setattr(gc_ai, "_call_groq", groq)
         monkeypatch.setattr(gc_ai, "_call_openrouter", openrouter)
         answer, provider = asyncio.run(gc_ai.call_llm("prompt"))
         assert answer == "OpenRouter answer"
         assert provider == "openrouter:fallback/one"
-        assert calls == ["gemini", "preferred/model", "fallback/one"]
+        assert calls == ["groq", "preferred/model", "fallback/one"]
+
+    def test_groq_uses_configured_openai_compatible_endpoint(self, monkeypatch):
+        import asyncio
+        import gc_ai_engine as gc_ai
+
+        calls = []
+        monkeypatch.setattr(gc_ai, "GROQ_API_KEY", "test-key")
+        monkeypatch.setattr(gc_ai, "GROQ_MODEL", "primary-model")
+
+        class _Response:
+            status_code = 200
+
+            def json(self):
+                return {"choices": [{"message": {"content": "Groq answer"}}]}
+
+        class _Client:
+            def __init__(self, timeout):
+                assert timeout == 17
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                pass
+
+            async def post(self, url, headers, json):
+                calls.append((url, headers, json))
+                return _Response()
+
+        monkeypatch.setattr(gc_ai.httpx, "AsyncClient", _Client)
+        answer = asyncio.run(gc_ai._call_groq("prompt", "system", 123, 17))
+
+        assert answer == "Groq answer"
+        assert calls[0][0] == "https://api.groq.com/openai/v1/chat/completions"
+        assert calls[0][1]["Authorization"] == "Bearer test-key"
+        assert calls[0][2]["model"] == "primary-model"
+        assert calls[0][2]["max_tokens"] == 123
 
     def test_generate_json_uses_provider_output(self, monkeypatch):
         import asyncio
@@ -720,11 +758,11 @@ class TestCitationsAndEngine:
         monkeypatch.setattr(
             gc_ai, "call_llm",
             lambda *args, **kwargs: asyncio.sleep(
-                0, result=('{"scenes": [{"heading": "Intro"}]}', "google-gemini")))
+                0, result=('{"scenes": [{"heading": "Intro"}]}', "groq:test-model")))
         parsed, provider = asyncio.run(
             gc_ai.generate_json("prompt", "scenes"))
         assert parsed["scenes"][0]["heading"] == "Intro"
-        assert provider == "google-gemini"
+        assert provider == "groq:test-model"
 
     def test_google_search_skips_fallback_after_google_hits(self, monkeypatch):
         import asyncio
@@ -930,8 +968,9 @@ class TestAppWiring:
         import asyncio
         import server_sqlite_full_corrected as s
         monkeypatch.setattr(s.gc_ai, "provider_status", lambda: {
-            "gemini_configured": True,
-            "gemini_model": "gemini-2.5-flash",
+            "groq_configured": True,
+            "groq_model": "test-model",
+            "gemini_configured": False,
             "openrouter_configured": False,
             "openrouter_models": [],
             "search_provider": "google_custom_search",
@@ -945,9 +984,9 @@ class TestAppWiring:
     def test_provider_failure_message_uses_gc_ai_branding(self):
         import server_sqlite_full_corrected as s
         detail = s._ai_unavailable_to_http(
-            RuntimeError("Gemini and OpenRouter are unavailable")).detail
+            RuntimeError("Groq and OpenRouter are unavailable")).detail
         assert "GC AI" in detail
-        assert "Gemini" not in detail
+        assert "Groq" not in detail
         assert "OpenRouter" not in detail
 
     def test_json_generation_helper_uses_shared_provider_engine(self, monkeypatch):
@@ -956,6 +995,6 @@ class TestAppWiring:
         monkeypatch.setattr(
             s.gc_ai, "generate_json",
             lambda *args, **kwargs: asyncio.sleep(
-                0, result=({"scenes": [{"heading": "Intro"}]}, "google-gemini")))
+                0, result=({"scenes": [{"heading": "Intro"}]}, "groq:test-model")))
         parsed = asyncio.run(s._ask_ai_for_json(None, "prompt", "scenes"))
         assert parsed["scenes"][0]["heading"] == "Intro"

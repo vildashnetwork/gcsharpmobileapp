@@ -354,14 +354,14 @@ def test_video_json_generation_uses_shared_provider_engine(server_module, monkey
 
     async def fake_generate_json(prompt, required_key, **kwargs):
         calls.append((prompt, required_key, kwargs))
-        return {"scenes": [{"heading": "Worked solution"}]}, "google-gemini"
+        return {"scenes": [{"heading": "Worked solution"}]}, "groq:test-model"
 
     monkeypatch.setattr(module.gc_ai, "generate_json", fake_generate_json)
 
     result, provider = asyncio.run(module._generate_gc_video_json(
         "Create a video script", "scenes", system="Teacher instructions"))
 
-    assert provider == "google-gemini"
+    assert provider == "groq:test-model"
     assert result["scenes"][0]["heading"] == "Worked solution"
     assert calls[0][0:2] == ("Create a video script", "scenes")
     assert calls[0][2]["system"] == "Teacher instructions"
@@ -372,7 +372,7 @@ def test_video_json_generation_reports_provider_unavailable(server_module, monke
 
     async def unavailable(*args, **kwargs):
         raise module.gc_ai.AIProvidersUnavailableError(
-            "Neither Gemini nor OpenRouter is available.")
+            "Neither Groq nor OpenRouter is available.")
 
     monkeypatch.setattr(module.gc_ai, "generate_json", unavailable)
 
@@ -388,7 +388,7 @@ def test_model_status_uses_external_providers_for_video(server_module, monkeypat
 
     monkeypatch.setattr(
         module.gc_ai, "provider_status",
-        lambda: {"gemini_configured": True, "openrouter_configured": False})
+        lambda: {"groq_configured": True, "openrouter_configured": False})
 
     status = asyncio.run(module.gc_model_status())
 

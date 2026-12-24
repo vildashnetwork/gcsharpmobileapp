@@ -11,7 +11,7 @@ Design notes:
   * All content is validated; uploads are size/type restricted and stored on
     disk under /api/feed/media. Endpoints enforce authorization and per-user
     rate limits to deter abuse.
-  * AI explanations use Gemini/OpenRouter with citations from real web
+  * AI explanations use Groq/OpenRouter with citations from real web
     research; verified knowledge-base answers retain their saved citations.
 
 Collections: feed_posts, feed_comments, feed_likes, feed_saves.
@@ -363,7 +363,7 @@ async def serialize_post(db, doc: Dict[str, Any], viewer_id: str,
 async def _generate_ai_answer(db, post: Dict[str, Any],
                               emit_event=None,
                               create_notification=None) -> None:
-    """Attach a Gemini/OpenRouter explanation + search citations to a post.
+    """Attach a Groq/OpenRouter explanation + search citations to a post.
 
     Runs the post body/question through the tutor brain (KB -> research ->
     external model). On provider-unavailable the post is marked so the app can

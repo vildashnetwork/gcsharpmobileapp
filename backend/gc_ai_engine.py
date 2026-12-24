@@ -8,8 +8,8 @@ Gives GC AI:
      learned answer is stored and retrieved by TF-IDF cosine similarity.
   3. Google web search (Google CSE API + keyless DuckDuckGo fallback)
      to learn what it does not know yet.
-  4. A multi-provider LLM layer (Google Gemini + OpenRouter chain) so
-     GC AI never fully depends on OpenRouter.
+  4. A multi-provider LLM layer (Groq + OpenRouter chain) so
+     GC AI can fall back when its primary provider is unavailable.
   5. A learning loop:
         question -> local solver -> knowledge base
           -> web research + LLM synthesis -> STORE in KB
@@ -33,8 +33,8 @@ from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).parent / ".env")
 
-# Runtime generation uses configured Gemini/OpenRouter providers. The
-# use_gc_model argument remains accepted for older callers.
+# Runtime text generation uses Groq with OpenRouter as fallback. Gemini remains
+# available for the separate audio and image features below.
 
 logger = logging.getLogger("gc_ai_engine")
 
@@ -45,12 +45,18 @@ OPENROUTER_MODEL_FALLBACKS = [
     for model in os.environ.get("OPENROUTER_MODEL_FALLBACKS", "").split(",")
     if model.strip()
 ]
+GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
+GROQ_MODEL = (
+    os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile").strip()
+    or "llama-3.3-70b-versatile"
+)
 GOOGLE_SEARCH_API_KEY = os.environ.get("GOOGLE_SEARCH_API_KEY", "")
 GOOGLE_SEARCH_CX = os.environ.get("GOOGLE_SEARCH_CX", "")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip()
 
 OPENROUTER_BASE = "https://openrouter.ai/api/v1"
+GROQ_BASE = "https://api.groq.com/openai/v1"
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"
 DUCKDUCKGO_URL = "https://html.duckduckgo.com/html/"
 
@@ -89,6 +95,8 @@ def provider_status() -> Dict[str, object]:
     """Report configured generation and search providers without probing them."""
     google_configured = bool(GOOGLE_SEARCH_API_KEY and GOOGLE_SEARCH_CX)
     return {
+        "groq_configured": bool(GROQ_API_KEY),
+        "groq_model": GROQ_MODEL if GROQ_API_KEY else None,
         "gemini_configured": bool(GEMINI_API_KEY),
         "gemini_model": GEMINI_MODEL if GEMINI_API_KEY else None,
         "openrouter_configured": bool(OPENROUTER_API_KEY),
@@ -931,8 +939,43 @@ async def transcribe_audio(data: bytes, filename: str = "clip.m4a",
 
 
 # ------------------------------------------------------------
-# 4. MULTI-PROVIDER LLM LAYER (Gemini + OpenRouter chain)
+# 4. MULTI-PROVIDER LLM LAYER (Groq + OpenRouter chain)
 # ------------------------------------------------------------
+
+async def _call_groq(prompt: str, system: str, max_tokens: int,
+                     timeout: float) -> Optional[str]:
+    if not GROQ_API_KEY:
+        return None
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as hc:
+            response = await hc.post(
+                f"{GROQ_BASE}/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {GROQ_API_KEY}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": GROQ_MODEL,
+                    "messages": [
+                        {"role": "system", "content": system},
+                        {"role": "user", "content": prompt},
+                    ],
+                    "temperature": 0.2,
+                    "max_tokens": max_tokens,
+                },
+            )
+        if response.status_code == 200:
+            try:
+                content = response.json()["choices"][0]["message"]["content"]
+            except (KeyError, IndexError, TypeError, ValueError):
+                logger.warning("Groq returned an unreadable response")
+                return None
+            return content if content and content.strip() else None
+        logger.warning("Groq %s -> %s", GROQ_MODEL, response.status_code)
+    except httpx.HTTPError as exc:
+        logger.warning("Groq %s request failed: %s", GROQ_MODEL, exc)
+    return None
+
 
 async def _call_openrouter(model: str, prompt: str, system: str,
                            max_tokens: int, timeout: float) -> Optional[str]:
@@ -1170,21 +1213,18 @@ def _clean_ocr_text(text: str) -> str:
 
 async def call_llm(prompt: str, system: Optional[str] = None,
                    max_tokens: int = 900, timeout: float = 30.0) -> Tuple[str, str]:
-    """Try Gemini, then a short OpenRouter fallback list.
+    """Try Groq, then a short OpenRouter fallback list.
 
     Returns (text, provider); provider is "none" when both configured
-    providers fail. Gemini is attempted first to avoid cycling through a long
-    OpenRouter model list on every request.
+    providers fail.
     """
     sys = system or FALLBACK_SYSTEM
 
-    # Provider 1: direct Gemini. The model list is queried only if configured
-    # model returns 404, rather than on every request.
-    text = await _call_gemini(prompt, sys, max_tokens, timeout)
+    text = await _call_groq(prompt, sys, max_tokens, timeout)
     if text:
-        return clean_markdown(text), "google-gemini"
+        return clean_markdown(text), f"groq:{GROQ_MODEL}"
 
-    # Provider 2: configured OpenRouter model with a small, bounded fallback.
+    # OpenRouter is the bounded backup if Groq is unavailable or fails.
     for model in _openrouter_models():
         text = await _call_openrouter(model, prompt, sys, max_tokens, timeout)
         if text:
@@ -1256,7 +1296,7 @@ async def generate_json(prompt: str, required_key: str, *,
                         max_tokens: int = 1800,
                         timeout: float = 60.0,
                         retries: int = 1) -> Tuple[Dict, str]:
-    """Generate strict JSON through Gemini/OpenRouter and validate its key."""
+    """Generate strict JSON through Groq/OpenRouter and validate its key."""
     json_system = (system or FALLBACK_SYSTEM) + (
         "\nReturn a single valid JSON object only. Do not include Markdown "
         "fences or any text outside the JSON object."
@@ -1495,7 +1535,7 @@ async def answer_question(db, question: str, subject: str = "General",
     2. Knowledge base lookup - instant, learned from before.
     3. Web research (Google/DuckDuckGo) + synthesis - learns and stores.
 
-    All generated answers use the configured Gemini/OpenRouter providers.
+    All generated answers use Groq with OpenRouter as fallback.
     `use_gc_model` remains accepted for compatibility with older callers but
     no longer disables external providers.
 
