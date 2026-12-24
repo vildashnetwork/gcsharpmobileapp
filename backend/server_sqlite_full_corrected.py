@@ -85,6 +85,7 @@ OPENROUTER_MODEL = os.environ.get("OPENROUTER_MODEL", "openrouter/free")
 EMERGENT_LLM_KEY = os.environ.get("EMERGENT_LLM_KEY", "")
 PORT = int(os.environ.get("PORT", 8000))
 APP_URL = os.environ.get("APP_URL", f"http://localhost:{PORT}")
+RENDER_EXTERNAL_URL = os.environ.get("RENDER_EXTERNAL_URL", "").rstrip("/")
 APP_NAME = os.environ.get("APP_NAME", "GCSMART")
 CORS_ORIGINS = os.environ.get("CORS_ORIGINS", "*").split(",")
 
@@ -412,6 +413,17 @@ async def lifespan(app: FastAPI):
             print("Scheduler registered knowledge-growth job")
         except Exception as e:
             print(f"Knowledge-growth scheduler warning: {e}")
+        if RENDER_EXTERNAL_URL:
+            try:
+                scheduler.add_job(
+                    render_keep_alive_job,
+                    IntervalTrigger(minutes=10),
+                    id="render_keep_alive",
+                    replace_existing=True,
+                )
+                print("Scheduler registered Render keep-alive job")
+            except Exception as e:
+                logger.exception("Could not register Render keep-alive job: %s", e)
     else:
         print("APScheduler not installed - daily reminder job disabled (pip install apscheduler)")
     
@@ -437,6 +449,13 @@ app = FastAPI(
     redoc_url="/redoc",
     lifespan=lifespan
 )
+
+
+@app.get("/health", include_in_schema=False)
+async def health_check():
+    return {"status": "ok"}
+
+
 api_router = APIRouter(prefix="/api")
 
 PDF_DIR = ROOT_DIR / "pdfs"
@@ -450,6 +469,19 @@ app.mount("/api/feed/media", StaticFiles(directory=str(FEED_MEDIA_DIR)), name="f
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("gcsmart")
+
+
+async def render_keep_alive_job():
+    if not RENDER_EXTERNAL_URL:
+        return
+
+    try:
+        async with httpx.AsyncClient(timeout=10) as http_client:
+            response = await http_client.get(f"{RENDER_EXTERNAL_URL}/health")
+            response.raise_for_status()
+    except httpx.HTTPError as exc:
+        logger.warning("Render keep-alive ping failed: %s", exc)
+
 
 # ============================================================
 # CORS Configuration

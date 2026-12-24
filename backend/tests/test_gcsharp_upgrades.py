@@ -773,6 +773,7 @@ class TestCitationsAndEngine:
 
 class TestAppWiring:
     REQUIRED_PATHS = [
+        "/health",
         # Phase 1 - learning feed
         "/api/feed/posts",
         "/api/feed/posts/{post_id}",
@@ -822,6 +823,40 @@ class TestAppWiring:
     def test_feed_routes_are_under_api_prefix(self, app_paths):
         feed = [p for p in app_paths if p.startswith("/api/feed/")]
         assert len(feed) >= 9
+
+    def test_render_keep_alive_pings_public_health_endpoint(self, monkeypatch):
+        import asyncio
+        import server_sqlite_full_corrected as s
+
+        calls = []
+
+        class _Response:
+            def raise_for_status(self):
+                calls.append("raise_for_status")
+
+        class _Client:
+            def __init__(self, timeout):
+                assert timeout == 10
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                pass
+
+            async def get(self, url):
+                calls.append(url)
+                return _Response()
+
+        monkeypatch.setattr(s, "RENDER_EXTERNAL_URL", "https://gcsharp.onrender.com")
+        monkeypatch.setattr(s.httpx, "AsyncClient", _Client)
+
+        asyncio.run(s.render_keep_alive_job())
+
+        assert calls == [
+            "https://gcsharp.onrender.com/health",
+            "raise_for_status",
+        ]
 
     def test_feed_posts_support_edit_and_delete(self):
         import server_sqlite_full_corrected as s

@@ -51,6 +51,13 @@ GC_MODEL_PATH=/abs/path/gcsharp.gguf     # in-process llama-cpp-python
 
 Check it: `GET /api/ai/model/status?probe=1`
 
+## Render keep-alive
+
+The backend registers an APScheduler job that requests its `/health` endpoint
+every 10 minutes when Render provides `RENDER_EXTERNAL_URL`. This can prevent
+the free web service from idling due to inactivity; it does not prevent
+deployments, crashes, or other platform-initiated restarts.
+
 ## Mobile video lessons and push notifications
 
 From the AI tutor, select the video icon to create a narrated lesson from text
