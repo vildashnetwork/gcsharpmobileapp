@@ -15,7 +15,7 @@ Set at least one text-generation provider in the backend service environment:
 
 ```text
 GROQ_API_KEY=<your Groq API key>
-GROQ_MODEL=llama-3.3-70b-versatile
+GROQ_MODEL=openai/gpt-oss-20b
 OPENROUTER_API_KEY=<your OpenRouter API key>
 OPENROUTER_MODEL=<your preferred OpenRouter model id>
 OPENROUTER_MODEL_FALLBACKS=<optional,comma-separated model ids>
@@ -25,6 +25,10 @@ Groq is tried first. If it is unavailable or fails, GC Sharp tries at most
 three configured OpenRouter model IDs. Add both keys to the backend service
 environment (for Render, open the service's **Environment** settings) to enable
 the primary and backup providers. Keep keys out of source control.
+The default model is Groq's fast production `openai/gpt-oss-20b`; if
+`GROQ_MODEL` is already set in Render, update that value as well. GC Sharp
+uses Groq's JSON Object Mode for structured video output to avoid needless
+format-repair requests.
 
 Gemini settings are only needed for Gemini-specific speech and image features;
 they do not affect the Groq/OpenRouter text-generation order.
@@ -137,7 +141,7 @@ model. `GC_MODEL_PATH`, when set, takes precedence over the download settings.
 | Variable | Meaning | Default |
 | --- | --- | --- |
 | `GROQ_API_KEY` | Groq API key (primary text-generation provider) | unset |
-| `GROQ_MODEL` | Groq model id | `llama-3.3-70b-versatile` |
+| `GROQ_MODEL` | Groq model id | `openai/gpt-oss-20b` |
 | `OPENROUTER_API_KEY` | OpenRouter API key (backup provider) | unset |
 | `OPENROUTER_MODEL` | Preferred OpenRouter model id | unset |
 | `OPENROUTER_MODEL_FALLBACKS` | Comma-separated fallback model ids | unset |

@@ -744,25 +744,32 @@ class TestCitationsAndEngine:
                 return _Response()
 
         monkeypatch.setattr(gc_ai.httpx, "AsyncClient", _Client)
-        answer = asyncio.run(gc_ai._call_groq("prompt", "system", 123, 17))
+        answer = asyncio.run(gc_ai._call_groq(
+            "prompt", "system", 123, 17, json_mode=True))
 
         assert answer == "Groq answer"
         assert calls[0][0] == "https://api.groq.com/openai/v1/chat/completions"
         assert calls[0][1]["Authorization"] == "Bearer test-key"
         assert calls[0][2]["model"] == "primary-model"
         assert calls[0][2]["max_tokens"] == 123
+        assert calls[0][2]["response_format"] == {"type": "json_object"}
 
     def test_generate_json_uses_provider_output(self, monkeypatch):
         import asyncio
         import gc_ai_engine as gc_ai
+        calls = []
+
+        async def fake_call_llm(*args, **kwargs):
+            calls.append(kwargs)
+            return '{"scenes": [{"heading": "Intro"}]}', "groq:test-model"
+
         monkeypatch.setattr(
-            gc_ai, "call_llm",
-            lambda *args, **kwargs: asyncio.sleep(
-                0, result=('{"scenes": [{"heading": "Intro"}]}', "groq:test-model")))
+            gc_ai, "call_llm", fake_call_llm)
         parsed, provider = asyncio.run(
             gc_ai.generate_json("prompt", "scenes"))
         assert parsed["scenes"][0]["heading"] == "Intro"
         assert provider == "groq:test-model"
+        assert calls[0]["json_mode"] is True
 
     def test_google_search_skips_fallback_after_google_hits(self, monkeypatch):
         import asyncio

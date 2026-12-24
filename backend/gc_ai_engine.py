@@ -46,10 +46,9 @@ OPENROUTER_MODEL_FALLBACKS = [
     if model.strip()
 ]
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
-GROQ_MODEL = (
-    os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile").strip()
-    or "llama-3.3-70b-versatile"
-)
+GROQ_MODEL = os.environ.get("GROQ_MODEL", "openai/gpt-oss-20b").strip()
+if not GROQ_MODEL:
+    GROQ_MODEL = "openai/gpt-oss-20b"
 GOOGLE_SEARCH_API_KEY = os.environ.get("GOOGLE_SEARCH_API_KEY", "")
 GOOGLE_SEARCH_CX = os.environ.get("GOOGLE_SEARCH_CX", "")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
@@ -943,26 +942,29 @@ async def transcribe_audio(data: bytes, filename: str = "clip.m4a",
 # ------------------------------------------------------------
 
 async def _call_groq(prompt: str, system: str, max_tokens: int,
-                     timeout: float) -> Optional[str]:
+                     timeout: float, json_mode: bool = False) -> Optional[str]:
     if not GROQ_API_KEY:
         return None
     try:
         async with httpx.AsyncClient(timeout=timeout) as hc:
+            payload: Dict[str, object] = {
+                "model": GROQ_MODEL,
+                "messages": [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": prompt},
+                ],
+                "temperature": 0.2,
+                "max_tokens": max_tokens,
+            }
+            if json_mode:
+                payload["response_format"] = {"type": "json_object"}
             response = await hc.post(
                 f"{GROQ_BASE}/chat/completions",
                 headers={
                     "Authorization": f"Bearer {GROQ_API_KEY}",
                     "Content-Type": "application/json",
                 },
-                json={
-                    "model": GROQ_MODEL,
-                    "messages": [
-                        {"role": "system", "content": system},
-                        {"role": "user", "content": prompt},
-                    ],
-                    "temperature": 0.2,
-                    "max_tokens": max_tokens,
-                },
+                json=payload,
             )
         if response.status_code == 200:
             try:
@@ -971,7 +973,10 @@ async def _call_groq(prompt: str, system: str, max_tokens: int,
                 logger.warning("Groq returned an unreadable response")
                 return None
             return content if content and content.strip() else None
-        logger.warning("Groq %s -> %s", GROQ_MODEL, response.status_code)
+        logger.warning(
+            "Groq %s -> %s: %s",
+            GROQ_MODEL, response.status_code, response.text[:300],
+        )
     except httpx.HTTPError as exc:
         logger.warning("Groq %s request failed: %s", GROQ_MODEL, exc)
     return None
@@ -1017,7 +1022,10 @@ async def _call_openrouter(model: str, prompt: str, system: str,
                         return None
                     return content
                 return None
-            logger.warning(f"OpenRouter {model} -> {resp.status_code}")
+            logger.warning(
+                "OpenRouter %s -> %s: %s",
+                model, resp.status_code, resp.text[:300],
+            )
     except Exception as e:
         logger.warning(f"OpenRouter {model} error: {e}")
     return None
@@ -1212,7 +1220,8 @@ def _clean_ocr_text(text: str) -> str:
 
 
 async def call_llm(prompt: str, system: Optional[str] = None,
-                   max_tokens: int = 900, timeout: float = 30.0) -> Tuple[str, str]:
+                   max_tokens: int = 900, timeout: float = 30.0,
+                   json_mode: bool = False) -> Tuple[str, str]:
     """Try Groq, then a short OpenRouter fallback list.
 
     Returns (text, provider); provider is "none" when both configured
@@ -1220,7 +1229,7 @@ async def call_llm(prompt: str, system: Optional[str] = None,
     """
     sys = system or FALLBACK_SYSTEM
 
-    text = await _call_groq(prompt, sys, max_tokens, timeout)
+    text = await _call_groq(prompt, sys, max_tokens, timeout, json_mode=json_mode)
     if text:
         return clean_markdown(text), f"groq:{GROQ_MODEL}"
 
@@ -1282,10 +1291,12 @@ def _extract_json_object(text: str) -> Optional[Dict]:
 
 async def generate_text(prompt: str, *, system: Optional[str] = None,
                         max_tokens: int = 900,
-                        timeout: float = 30.0) -> Tuple[str, str]:
+                        timeout: float = 30.0,
+                        json_mode: bool = False) -> Tuple[str, str]:
     """Generate through configured external providers or raise clearly."""
     text, provider = await call_llm(
-        prompt, system=system, max_tokens=max_tokens, timeout=timeout)
+        prompt, system=system, max_tokens=max_tokens, timeout=timeout,
+        json_mode=json_mode)
     if provider == "none":
         raise AIProvidersUnavailableError(text)
     return text, provider
@@ -1311,7 +1322,7 @@ async def generate_json(prompt: str, required_key: str, *,
             )
         text, provider = await generate_text(
             retry_prompt, system=json_system, max_tokens=max_tokens,
-            timeout=timeout)
+            timeout=timeout, json_mode=True)
         last_provider = provider
         parsed = _extract_json_object(text)
         if parsed is not None and required_key in parsed:
